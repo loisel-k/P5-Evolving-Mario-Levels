@@ -67,12 +67,23 @@ class Individual_Grid(object):
         # STUDENT implement a mutation operator, also consider not mutating this individual
         # STUDENT also consider weighting the different tile types so it's not uniformly random
         # STUDENT consider putting more constraints on this to prevent pipes in the air, etc
+        mutation_rate = 0.01
+        weighted_tiles = (
+            ["-"] * 60
+            + ["X"] * 20
+            + ["?"] * 5
+            + ["M"] * 2
+            + ["B"] * 5
+            + ["o"] * 5
+            + ["E"] * 3
+        )
 
         left = 1
         right = width - 1
-        for y in range(height):
+        for y in range(height - 1):
             for x in range(left, right):
-                pass
+                if random.random() < mutation_rate:
+                    genome[y][x] = random.choice(weighted_tiles)
         return genome
 
     # Create zero or more children from self and other
@@ -82,12 +93,12 @@ class Individual_Grid(object):
         # do crossover with other
         left = 1
         right = width - 1
-        for y in range(height):
+        for y in range(height - 1):
             for x in range(left, right):
-                # STUDENT Which one should you take?  Self, or other?  Why?
-                # STUDENT consider putting more constraints on this to prevent pipes in the air, etc
-                pass
+                if random.random() < 0.5:
+                    new_genome[y][x] = other.genome[y][x]
         # do mutation; note we're returning a one-element tuple here
+        new_genome = self.mutate(new_genome)
         return (Individual_Grid(new_genome),)
 
     # Turn the genome into a level string (easy for this genome)
@@ -345,8 +356,24 @@ Individual = Individual_Grid
 
 def generate_successors(population):
     results = []
-    # STUDENT Design and implement this
-    # Hint: Call generate_children() on some individuals and fill up results.
+    pop_size = len(population)
+    elite_count = max(2, pop_size // 20)
+    ranked = sorted(population, key=Individual.fitness, reverse=True)
+    results.extend(ranked[:elite_count])
+
+    def tournament_pick(k=5):
+        contenders = random.sample(population, k)
+        return max(contenders, key=Individual.fitness)
+
+    while len(results) < pop_size:
+        parent_a = tournament_pick()
+        parent_b = tournament_pick()
+        children = parent_a.generate_children(parent_b)
+        for child in children:
+            if len(results) >= pop_size:
+                break
+            results.append(child)
+
     return results
 
 
