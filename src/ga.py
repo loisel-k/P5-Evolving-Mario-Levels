@@ -42,18 +42,46 @@ class Individual_Grid(object):
         measurements = metrics.metrics(self.to_level())
         # Print out the possible measurements or look at the implementation of metrics.py for other keys:
         # print(measurements.keys())
-        # Default fitness function: Just some arbitrary combination of a few criteria.  Is it good?  Who knows?
-        # STUDENT Modify this, and possibly add more metrics.  You can replace this with whatever code you like.
+        # Fitness: solvability + path quality + decoration balance + diversity constraints
         coefficients = dict(
-            meaningfulJumpVariance=0.5,
-            negativeSpace=0.6,
-            pathPercentage=0.5,
-            emptyPercentage=0.6,
-            linearity=-0.5,
-            solvability=2.0
+            solvability=4.0,
+            pathPercentage=1.5,
+            negativeSpace=1.0,
+            emptyPercentage=0.7,
+            decorationPercentage=0.8,
+            meaningfulJumps=0.6,
+            jumpVariance=0.2,
+            linearity=-0.25,
+            leniency=-0.2
         )
-        self._fitness = sum(map(lambda m: coefficients[m] * measurements[m],
-                                coefficients))
+
+        level = self.to_level()
+        ground = level[height - 1]
+        hole_count = sum(1 for x in range(1, width - 1) if ground[x] == "-")
+        hole_ratio = hole_count / float(width - 2)
+        pipe_count = sum(row.count("T") for row in level)
+        enemy_count = sum(row.count("E") for row in level)
+        reward_count = sum(row.count("o") + row.count("?") + row.count("M") for row in level)
+
+        penalties = 0.0
+        # Penalize extreme hole ratios and excessive pipes/enemies
+        penalties -= abs(hole_ratio - 0.08) * 3.0
+        if pipe_count > 12:
+            penalties -= (pipe_count - 12) * 0.2
+        if enemy_count > 20:
+            penalties -= (enemy_count - 20) * 0.1
+        # Encourage some rewards and enemies for engagement
+        if reward_count == 0:
+            penalties -= 1.0
+        if enemy_count == 0:
+            penalties -= 0.5
+        if measurements.get("solvability", 0) == 0:
+            penalties -= 6.0
+
+        self._fitness = (
+            sum(map(lambda m: coefficients[m] * measurements[m], coefficients))
+            + penalties
+        )
         return self
 
     # Return the cached fitness value or calculate it as needed.
@@ -64,42 +92,98 @@ class Individual_Grid(object):
 
     # Mutate a genome into a new genome.  Note that this is a _genome_, not an individual!
     def mutate(self, genome):
-        # STUDENT implement a mutation operator, also consider not mutating this individual
-        # STUDENT also consider weighting the different tile types so it's not uniformly random
-        # STUDENT consider putting more constraints on this to prevent pipes in the air, etc
-        mutation_rate = 0.01
+        # Hybrid mutation: low-rate tile noise + higher-rate column macros (holes, pipes, platforms)
+        mutation_rate = 0.003
+        macro_rate = 0.05
         weighted_tiles = (
-            ["-"] * 60
-            + ["X"] * 20
-            + ["?"] * 5
+            ["-"] * 70
+            + ["X"] * 10
+            + ["?"] * 6
             + ["M"] * 2
             + ["B"] * 5
             + ["o"] * 5
-            + ["E"] * 3
+            + ["E"] * 2
         )
 
         left = 1
-        right = width - 1
+        right = width - 2
+
+        # Tile noise (avoid ground row)
         for y in range(height - 1):
             for x in range(left, right):
+                if genome[y][x] in ("m", "v", "f"):
+                    continue
                 if random.random() < mutation_rate:
                     genome[y][x] = random.choice(weighted_tiles)
+
+        # Macro mutations by column
+        x = left
+        while x < right:
+            if random.random() < macro_rate:
+                roll = random.random()
+                if roll < 0.25:
+                    # Hole
+                    w = random.randint(2, 6)
+                    for xx in range(x, min(x + w, right)):
+                        genome[height - 1][xx] = "-"
+                    x += w
+                    continue
+                elif roll < 0.5:
+                    # Pipe
+                    h = random.randint(2, 4)
+                    if genome[height - 1][x] == "X":
+                        top = height - h - 1
+                        genome[top][x] = "T"
+                        for yy in range(top + 1, height - 1):
+                            genome[yy][x] = "|"
+                elif roll < 0.8:
+                    # Platform
+                    w = random.randint(3, 8)
+                    y = random.randint(5, 12)
+                    tile = random.choice(["X", "B", "?"])
+                    for xx in range(x, min(x + w, right)):
+                        genome[y][xx] = tile
+                    x += w
+                    continue
+                else:
+                    # Enemy
+                    if genome[height - 1][x] == "X":
+                        genome[height - 2][x] = "E"
+            x += 1
+
+        genome = self._clean_pipes(genome)
+        genome = self._apply_fixed_tiles(genome)
         return genome
 
     # Create zero or more children from self and other
     def generate_children(self, other):
-        new_genome = copy.deepcopy(self.genome)
-        # Leaving first and last columns alone...
-        # do crossover with other
+        # Column-aware crossover to preserve vertical structures
         left = 1
-        right = width - 1
-        for y in range(height - 1):
-            for x in range(left, right):
+        right = width - 2
+        child_a = copy.deepcopy(self.genome)
+        child_b = copy.deepcopy(other.genome)
+
+        if random.random() < 0.5:
+            # Two-point crossover by columns
+            a = random.randint(left, right)
+            b = random.randint(left, right)
+            if a > b:
+                a, b = b, a
+            for x in range(a, b + 1):
+                for y in range(height - 1):
+                    child_a[y][x] = other.genome[y][x]
+                    child_b[y][x] = self.genome[y][x]
+        else:
+            # Uniform crossover by column
+            for x in range(left, right + 1):
                 if random.random() < 0.5:
-                    new_genome[y][x] = other.genome[y][x]
-        # do mutation; note we're returning a one-element tuple here
-        new_genome = self.mutate(new_genome)
-        return (Individual_Grid(new_genome),)
+                    for y in range(height - 1):
+                        child_a[y][x] = other.genome[y][x]
+                        child_b[y][x] = self.genome[y][x]
+
+        child_a = self.mutate(child_a)
+        child_b = self.mutate(child_b)
+        return (Individual_Grid(child_a), Individual_Grid(child_b))
 
     # Turn the genome into a level string (easy for this genome)
     def to_level(self):
@@ -111,25 +195,86 @@ class Individual_Grid(object):
     def empty_individual(cls):
         g = [["-" for col in range(width)] for row in range(height)]
         g[15][:] = ["X"] * width
-        g[14][0] = "m"
-        g[7][-1] = "v"
-        for col in range(8, 14):
-            g[col][-1] = "f"
-        for col in range(14, 16):
-            g[col][-1] = "X"
+        g = cls._apply_fixed_tiles(g)
         return cls(g)
 
     @classmethod
     def random_individual(cls):
-        # STUDENT consider putting more constraints on this to prevent pipes in the air, etc
-        # STUDENT also consider weighting the different tile types so it's not uniformly random
-        g = [random.choices(options, k=width) for row in range(height)]
-        g[15][:] = ["X"] * width
-        g[14][0] = "m"
-        g[7][-1] = "v"
-        g[8:14][-1] = ["f"] * 6
-        g[14:16][-1] = ["X", "X"]
+        base = cls.empty_individual().genome
+        g = copy.deepcopy(base)
+
+        # Add macro features to seed structure
+        x = 1
+        while x < width - 2:
+            roll = random.random()
+            if roll < 0.08:
+                # Hole
+                w = random.randint(2, 6)
+                for xx in range(x, min(x + w, width - 2)):
+                    g[height - 1][xx] = "-"
+                x += w
+                continue
+            elif roll < 0.14:
+                # Pipe
+                h = random.randint(2, 4)
+                if g[height - 1][x] == "X":
+                    top = height - h - 1
+                    g[top][x] = "T"
+                    for yy in range(top + 1, height - 1):
+                        g[yy][x] = "|"
+            elif roll < 0.28:
+                # Platform
+                w = random.randint(3, 8)
+                y = random.randint(5, 12)
+                tile = random.choice(["X", "B", "?"])
+                for xx in range(x, min(x + w, width - 2)):
+                    g[y][xx] = tile
+                x += w
+                continue
+            elif roll < 0.34:
+                # Enemy
+                if g[height - 1][x] == "X":
+                    g[height - 2][x] = "E"
+            x += 1
+
+        g = cls._clean_pipes(g)
+        g = cls._apply_fixed_tiles(g)
         return cls(g)
+
+    @staticmethod
+    def _apply_fixed_tiles(genome):
+        for y in range(height):
+            genome[y][0] = "X"
+            genome[y][width - 1] = "X"
+        genome[height - 2][0] = "m"
+        genome[7][width - 1] = "v"
+        for y in range(8, 14):
+            genome[y][width - 1] = "f"
+        for y in range(14, height):
+            genome[y][width - 1] = "X"
+        return genome
+
+    @staticmethod
+    def _clean_pipes(genome):
+        for x in range(1, width - 1):
+            top_y = None
+            for y in range(height - 1):
+                if genome[y][x] == "T":
+                    top_y = y
+                    break
+            if top_y is None:
+                for y in range(height - 1):
+                    if genome[y][x] == "|":
+                        genome[y][x] = "-"
+                continue
+            if genome[height - 1][x] == "-":
+                for y in range(top_y, height - 1):
+                    if genome[y][x] in ("T", "|"):
+                        genome[y][x] = "-"
+                continue
+            for y in range(top_y + 1, height - 1):
+                genome[y][x] = "|"
+        return genome
 
 
 def offset_by_upto(val, variance, min=None, max=None):
@@ -169,17 +314,43 @@ class Individual_DE(object):
         # STUDENT Add more metrics?
         # STUDENT Improve this with any code you like
         coefficients = dict(
-            meaningfulJumpVariance=0.5,
-            negativeSpace=0.6,
-            pathPercentage=0.5,
-            emptyPercentage=0.6,
-            linearity=-0.5,
-            solvability=2.0
+            solvability=4.0,
+            pathPercentage=1.4,
+            negativeSpace=1.0,
+            emptyPercentage=0.7,
+            decorationPercentage=0.8,
+            meaningfulJumps=0.6,
+            linearity=-0.25,
+            leniency=-0.2
         )
-        penalties = 0
-        # STUDENT For example, too many stairs are unaesthetic.  Let's penalize that
-        if len(list(filter(lambda de: de[1] == "6_stairs", self.genome))) > 5:
-            penalties -= 2
+        penalties = 0.0
+        type_counts = {
+            "0_hole": 0,
+            "1_platform": 0,
+            "2_enemy": 0,
+            "3_coin": 0,
+            "4_block": 0,
+            "5_qblock": 0,
+            "6_stairs": 0,
+            "7_pipe": 0
+        }
+        for de in self.genome:
+            if de[1] in type_counts:
+                type_counts[de[1]] += 1
+
+        # Penalize excesses, encourage variety
+        if type_counts["6_stairs"] > 6:
+            penalties -= (type_counts["6_stairs"] - 6) * 0.4
+        if type_counts["0_hole"] > 12:
+            penalties -= (type_counts["0_hole"] - 12) * 0.3
+        if type_counts["7_pipe"] > 10:
+            penalties -= (type_counts["7_pipe"] - 10) * 0.2
+        if type_counts["2_enemy"] == 0:
+            penalties -= 0.5
+        if type_counts["3_coin"] + type_counts["4_block"] + type_counts["5_qblock"] == 0:
+            penalties -= 0.8
+        if measurements.get("solvability", 0) == 0:
+            penalties -= 6.0
         # STUDENT If you go for the FI-2POP extra credit, you can put constraint calculation in here too and cache it in a new entry in __slots__.
         self._fitness = sum(map(lambda m: coefficients[m] * measurements[m],
                                 coefficients)) + penalties
@@ -193,7 +364,7 @@ class Individual_DE(object):
     def mutate(self, new_genome):
         # STUDENT How does this work?  Explain it in your writeup.
         # STUDENT consider putting more constraints on this, to prevent generating weird things
-        if random.random() < 0.1 and len(new_genome) > 0:
+        if random.random() < 0.2 and len(new_genome) > 0:
             to_change = random.randint(0, len(new_genome) - 1)
             de = new_genome[to_change]
             new_de = de
@@ -206,7 +377,7 @@ class Individual_DE(object):
                 if choice < 0.33:
                     x = offset_by_upto(x, width / 8, min=1, max=width - 2)
                 elif choice < 0.66:
-                    y = offset_by_upto(y, height / 2, min=0, max=height - 1)
+                    y = offset_by_upto(y, height / 2, min=0, max=height - 2)
                 else:
                     breakable = not de[3]
                 new_de = (x, de_type, y, breakable)
@@ -216,7 +387,7 @@ class Individual_DE(object):
                 if choice < 0.33:
                     x = offset_by_upto(x, width / 8, min=1, max=width - 2)
                 elif choice < 0.66:
-                    y = offset_by_upto(y, height / 2, min=0, max=height - 1)
+                    y = offset_by_upto(y, height / 2, min=0, max=height - 2)
                 else:
                     has_powerup = not de[3]
                 new_de = (x, de_type, y, has_powerup)
@@ -225,7 +396,7 @@ class Individual_DE(object):
                 if choice < 0.5:
                     x = offset_by_upto(x, width / 8, min=1, max=width - 2)
                 else:
-                    y = offset_by_upto(y, height / 2, min=0, max=height - 1)
+                    y = offset_by_upto(y, height / 2, min=0, max=height - 2)
                 new_de = (x, de_type, y)
             elif de_type == "7_pipe":
                 h = de[2]
@@ -239,7 +410,7 @@ class Individual_DE(object):
                 if choice < 0.5:
                     x = offset_by_upto(x, width / 8, min=1, max=width - 2)
                 else:
-                    w = offset_by_upto(w, 4, min=1, max=width - 2)
+                    w = offset_by_upto(w, 4, min=1, max=width - 6)
                 new_de = (x, de_type, w)
             elif de_type == "6_stairs":
                 h = de[2]
@@ -258,16 +429,36 @@ class Individual_DE(object):
                 if choice < 0.25:
                     x = offset_by_upto(x, width / 8, min=1, max=width - 2)
                 elif choice < 0.5:
-                    w = offset_by_upto(w, 8, min=1, max=width - 2)
+                    w = offset_by_upto(w, 8, min=2, max=width - 6)
                 elif choice < 0.75:
-                    y = offset_by_upto(y, height, min=0, max=height - 1)
+                    y = offset_by_upto(y, height / 2, min=3, max=height - 4)
                 else:
                     madeof = random.choice(["?", "X", "B"])
                 new_de = (x, de_type, w, y, madeof)
             elif de_type == "2_enemy":
-                pass
+                if choice < 0.5:
+                    x = offset_by_upto(x, width / 8, min=1, max=width - 2)
+                new_de = (x, de_type)
+
             new_genome.pop(to_change)
             heapq.heappush(new_genome, new_de)
+
+        # Add or remove elements for diversity
+        if random.random() < 0.08:
+            new_genome.append(random.choice([
+                (random.randint(1, width - 2), "0_hole", random.randint(1, 6)),
+                (random.randint(1, width - 2), "1_platform", random.randint(2, 7), random.randint(3, height - 4), random.choice(["?", "X", "B"])),
+                (random.randint(1, width - 2), "2_enemy"),
+                (random.randint(1, width - 2), "3_coin", random.randint(2, height - 4)),
+                (random.randint(1, width - 2), "4_block", random.randint(2, height - 4), random.choice([True, False])),
+                (random.randint(1, width - 2), "5_qblock", random.randint(2, height - 4), random.choice([True, False])),
+                (random.randint(1, width - 2), "6_stairs", random.randint(2, height - 5), random.choice([-1, 1])),
+                (random.randint(1, width - 2), "7_pipe", random.randint(2, height - 4))
+            ]))
+        if random.random() < 0.05 and len(new_genome) > 0:
+            new_genome.pop(random.randint(0, len(new_genome) - 1))
+
+        heapq.heapify(new_genome)
         return new_genome
 
     def generate_children(self, other):
@@ -357,17 +548,45 @@ Individual = Individual_Grid
 def generate_successors(population):
     results = []
     pop_size = len(population)
-    elite_count = max(2, pop_size // 20)
     ranked = sorted(population, key=Individual.fitness, reverse=True)
+
+    elite_count = max(2, int(pop_size * 0.05))
+    immigrant_count = max(1, int(pop_size * 0.05))
+    roulette_target = int(pop_size * 0.4)
+
     results.extend(ranked[:elite_count])
+
+    # Rank-based roulette wheel to avoid negative fitness issues
+    ranked_for_roulette = sorted(population, key=Individual.fitness)
+    roulette_weights = [i + 1 for i in range(pop_size)]
+    roulette_total = float(sum(roulette_weights))
+
+    def roulette_pick():
+        r = random.random() * roulette_total
+        acc = 0.0
+        for ind, w in zip(ranked_for_roulette, roulette_weights):
+            acc += w
+            if acc >= r:
+                return ind
+        return ranked_for_roulette[-1]
 
     def tournament_pick(k=5):
         contenders = random.sample(population, k)
         return max(contenders, key=Individual.fitness)
 
+    # Add random immigrants for diversity
+    for _ in range(immigrant_count):
+        results.append(Individual.random_individual())
+
+    # Fill using roulette and tournament selection
     while len(results) < pop_size:
-        parent_a = tournament_pick()
-        parent_b = tournament_pick()
+        use_roulette = len(results) < elite_count + immigrant_count + roulette_target
+        if use_roulette:
+            parent_a = roulette_pick()
+            parent_b = roulette_pick()
+        else:
+            parent_a = tournament_pick()
+            parent_b = tournament_pick()
         children = parent_a.generate_children(parent_b)
         for child in children:
             if len(results) >= pop_size:
@@ -388,9 +607,20 @@ def ga():
     with mpool.Pool(processes=os.cpu_count()) as pool:
         init_time = time.time()
         # STUDENT (Optional) change population initialization
-        population = [Individual.random_individual() if random.random() < 0.9
-                      else Individual.empty_individual()
-                      for _g in range(pop_limit)]
+        population = []
+        for _g in range(pop_limit):
+            roll = random.random()
+            if roll < 0.7:
+                ind = Individual.random_individual()
+            elif roll < 0.85:
+                ind = Individual.empty_individual()
+            else:
+                base = Individual.random_individual()
+                if isinstance(base, Individual_Grid):
+                    ind = Individual_Grid(base.mutate(copy.deepcopy(base.genome)))
+                else:
+                    ind = Individual_DE(base.mutate(list(base.genome)))
+            population.append(ind)
         # But leave this line alone; we have to reassign to population because we get a new population that has more cached stuff in it.
         population = pool.map(Individual.calculate_fitness,
                               population,
