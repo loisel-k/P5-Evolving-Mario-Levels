@@ -247,11 +247,13 @@ class Individual_Grid(object):
             genome[y][0] = "X"
             genome[y][width - 1] = "X"
         genome[height - 2][0] = "m"
-        genome[7][width - 1] = "v"
+        # Keep the end marker off the last column to avoid trimming with LF-only files.
+        end_x = width - 2
+        genome[7][end_x] = "v"
         for y in range(8, 14):
-            genome[y][width - 1] = "f"
+            genome[y][end_x] = "f"
         for y in range(14, height):
-            genome[y][width - 1] = "X"
+            genome[y][end_x] = "X"
         return genome
 
     @staticmethod
